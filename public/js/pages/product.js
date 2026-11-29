@@ -200,10 +200,14 @@ const ProductPage = {
         });
       }
 
-      // Khởi tạo 3D Viewer
+   // Khởi tạo 3D Viewer
       const canvasContainer = document.getElementById('product-3d-canvas');
-      if (canvasContainer && product.model3d) {
-        ProductPage.viewerInstance = new ToyBrickViewer3D(canvasContainer, product.model3d, {
+      // Tự nhận diện mẫu F1 / Williams FW14B / 10353 để nạp file /fw14b.glb
+      const isF1Model = /f1|williams|fw14b|10353/i.test(`${product.name || ''} ${product.description || ''}`);
+      const modelSource = isF1Model ? '/fw14b.glb' : product.model3d;
+
+      if (canvasContainer && modelSource) {
+        ProductPage.viewerInstance = new ToyBrickViewer3D(canvasContainer, modelSource, {
           cameraDistance: 7,
           autoRotateSpeed: 0.005
         });
