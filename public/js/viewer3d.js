@@ -1,21 +1,24 @@
 /**
- * ToyBrick 3D Model Viewer (Three.js r128)
- * Trình dựng 3D các chi tiết đồ chơi lắp ráp với OrbitControls tự viết,
- * chế độ Bung tách (Exploded View) và tự giải phóng bộ nhớ khi rời trang.
+- ToyBrick 3D Model Viewer (Three.js r128)
+- Trình dựng 3D các chi tiết đồ chơi lắp ráp với OrbitControls tự viết,
+- chế độ Bung tách (Exploded View) và tự giải phóng bộ nhớ khi rời trang.
  */
 class ToyBrickViewer3D {
   constructor(containerElement, modelData, options = {}) {
     this.container = containerElement;
+    this.modelData = modelData; // Lưu lại modelData để hỗ trợ cả parts lẫn file .glb
     this.partsData = (modelData && modelData.parts) ? modelData.parts : [];
     this.options = Object.assign({
       autoRotate: true,
       autoRotateSpeed: 0.005,
       cameraDistance: 7,
       minDistance: 3,
-      maxDistance: 15
+      maxDistance: 15,
+      explodeStrength: 1.35 // Mức độ bung tách cho model .glb
     }, options);
 
     this.meshParts = [];
+    this.loadedRoot = null; // Lưu root của model .glb (nếu có)
     this.isExploded = false;
     this.explodeFactor = 0; // 0: gộp, 1: bung hết
     this.targetExplodeFactor = 0;
@@ -58,6 +61,9 @@ class ToyBrickViewer3D {
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    if (THREE.sRGBEncoding) {
+      this.renderer.outputEncoding = THREE.sRGBEncoding; // Hiển thị màu chuẩn hơn cho file .glb
+    }
 
     // Dọn sạch container trước khi append
     this.container.innerHTML = '';
@@ -85,8 +91,8 @@ class ToyBrickViewer3D {
     this.modelGroup = new THREE.Group();
     this.scene.add(this.modelGroup);
 
-    // 6. Dựng các chi tiết parts
-    this.buildParts();
+    // 6. Dựng các chi tiết parts hoặc nạp file .glb nếu có
+    this.buildModel(this.modelData);
 
     // 7. Gắn sự kiện Orbit Controls
     this.bindEvents();
@@ -94,6 +100,101 @@ class ToyBrickViewer3D {
     // 8. Bắt đầu vòng lặp Render
     this.animate = this.animate.bind(this);
     this.animationId = requestAnimationFrame(this.animate);
+  }
+
+  // Lấy đường dẫn file .glb / .gltf nếu modelData là chuỗi hoặc object chứa url
+  resolveGlbUrl(data) {
+    if (!data) return null;
+    if (typeof data === 'string') {
+      return /\.(glb|gltf)(\?.*)?$/i.test(data) ? data : null;
+    }
+    return data.glbUrl || data.modelUrl || data.url || data.glb || null;
+  }
+
+  // Chọn cách dựng: tải file .glb qua GLTFLoader hoặc dựng mảng parts như cũ
+  buildModel(modelData) {
+    const glbUrl = this.resolveGlbUrl(modelData);
+    if (glbUrl && THREE.GLTFLoader) {
+      this.loadGlbModel(glbUrl);
+      return;
+    }
+    this.buildParts();
+  }
+
+  // Nạp file .glb, tự căn giữa/thu phóng và tính hướng bung tách cho từng mesh
+  loadGlbModel(url) {
+    const loader = new THREE.GLTFLoader();
+
+    loader.load(
+      url,
+      (gltf) => {
+        if (!this.modelGroup) return;
+
+        const root = gltf.scene || (gltf.scenes && gltf.scenes[0]);
+        if (!root) {
+          this.buildParts();
+          return;
+        }
+
+        this.loadedRoot = root;
+
+        // Căn tâm và chuẩn hóa kích thước để vừa khung nhìn
+        const rawBox = new THREE.Box3().setFromObject(root);
+        const rawSize = new THREE.Vector3();
+        const rawCenter = new THREE.Vector3();
+        rawBox.getSize(rawSize);
+        rawBox.getCenter(rawCenter);
+
+        const maxDim = Math.max(rawSize.x, rawSize.y, rawSize.z) || 1;
+        const scaleFactor = 3.6 / maxDim;
+
+        root.scale.multiplyScalar(scaleFactor);
+        root.position.sub(rawCenter.multiplyScalar(scaleFactor));
+        root.updateMatrixWorld(true);
+
+        this.modelGroup.add(root);
+
+        // Tâm mô hình sau khi căn chỉnh để làm gốc đẩy bung tách ra ngoài
+        const modelBox = new THREE.Box3().setFromObject(this.modelGroup);
+        const modelCenter = new THREE.Vector3();
+        modelBox.getCenter(modelCenter);
+
+        const meshes = [];
+        root.traverse((child) => {
+          if (child.isMesh) {
+            child.castShadow = true;
+            child.receiveShadow = true;
+            meshes.push(child);
+          }
+        });
+
+        const strength = this.options.explodeStrength;
+        meshes.forEach((mesh, idx) => {
+          const worldCenter = new THREE.Vector3();
+          new THREE.Box3().setFromObject(mesh).getCenter(worldCenter);
+
+          const localCenter = this.modelGroup.worldToLocal(worldCenter);
+          const dir = localCenter.clone().sub(modelCenter);
+
+          if (dir.lengthSq() < 0.0001) {
+            dir.set(Math.cos(idx * 1.7), 0.4, Math.sin(idx * 1.7));
+          }
+          dir.normalize().multiplyScalar(strength);
+
+          mesh.userData = {
+            basePosition: mesh.position.clone(),
+            explodeOffset: dir,
+            name: mesh.name || `Chi tiết #${idx + 1}`
+          };
+          this.meshParts.push(mesh);
+        });
+      },
+      undefined,
+      (err) => {
+        console.warn('[Viewer3D] Lỗi tải GLB, quay về parts:', err);
+        this.buildParts();
+      }
+    );
   }
 
   buildParts() {
@@ -281,18 +382,21 @@ class ToyBrickViewer3D {
       this.targetExplodeFactor = 0;
     }
 
-    // Dọn dẹp các mesh cũ
-    this.meshParts.forEach(mesh => {
-      if (mesh.geometry) mesh.geometry.dispose();
-      if (mesh.material) {
-        if (Array.isArray(mesh.material)) {
-          mesh.material.forEach(m => m.dispose());
-        } else {
-          mesh.material.dispose();
+    // Chỉ dispose mesh tự tạo từ parts để không làm hỏng geometry/material của model .glb
+    if (!this.loadedRoot) {
+      this.meshParts.forEach(mesh => {
+        if (mesh.geometry) mesh.geometry.dispose();
+        if (mesh.material) {
+          if (Array.isArray(mesh.material)) {
+            mesh.material.forEach(m => m.dispose());
+          } else {
+            mesh.material.dispose();
+          }
         }
-      }
-    });
+      });
+    }
     this.meshParts = [];
+    this.loadedRoot = null;
 
     // Xóa các mesh con trong modelGroup
     if (this.modelGroup) {
@@ -304,13 +408,14 @@ class ToyBrickViewer3D {
       this.modelGroup.rotation.set(0, 0, 0);
     }
 
+    this.modelData = modelData; // Cập nhật modelData mới khi đổi sản phẩm/mẫu
     this.partsData = (modelData && modelData.parts) ? modelData.parts : [];
     if (options.cameraDistance) {
       this.options.cameraDistance = options.cameraDistance;
       this.spherical.radius = options.cameraDistance;
     }
     this.resetView();
-    this.buildParts();
+    this.buildModel(this.modelData);
   }
 
   animate() {
@@ -360,18 +465,21 @@ class ToyBrickViewer3D {
       this.resizeObserver.disconnect();
     }
 
-    // Dispose Geometries và Materials
-    this.meshParts.forEach(mesh => {
-      if (mesh.geometry) mesh.geometry.dispose();
-      if (mesh.material) {
-        if (Array.isArray(mesh.material)) {
-          mesh.material.forEach(m => m.dispose());
-        } else {
-          mesh.material.dispose();
+    // Dispose Geometries và Materials (bỏ qua nếu đang dùng model .glb ngoài)
+    if (!this.loadedRoot) {
+      this.meshParts.forEach(mesh => {
+        if (mesh.geometry) mesh.geometry.dispose();
+        if (mesh.material) {
+          if (Array.isArray(mesh.material)) {
+            mesh.material.forEach(m => m.dispose());
+          } else {
+            mesh.material.dispose();
+          }
         }
-      }
-    });
+      });
+    }
     this.meshParts = [];
+    this.loadedRoot = null;
 
     if (this.renderer) {
       this.renderer.dispose();
